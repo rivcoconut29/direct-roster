@@ -79,7 +79,7 @@ def get_day_duty_team_note(df_duty, row_idx, staff_col_idx, selected_staff, pers
     return f"Team ({target_label}): No other personnel."
 
 def get_ward_round_team_note(combined_cell_txt, selected_staff, all_personnel):
-    """找出同一天同一巡房欄位的其他人員"""
+    """找出同一天同一巡房（含跨欄位如 C2 的 F/G、A2 的 I/J）的其他人員"""
     cell_lower = combined_cell_txt.lower()
     others = [
         p for p in all_personnel
@@ -186,10 +186,11 @@ if uploaded_file is not None:
             events = []
             round_records = {} 
             
-            # --- 階段 A: 提取巡房表 (Ward Round，按日期區塊彙整多列人員) ---
+            # --- 階段 A: 提取巡房表 (Ward Round，按日期區塊與病房彙整跨欄人員) ---
             if include_regular_duties:
                 round_blocks = []
                 current_block = None
+                unique_wards = list(dict.fromkeys(ward_column_map.values()))
                 
                 # 固定忽略最後 7 列備忘錄
                 for r_idx in range(4, len(df_raw_round) - 7):
@@ -201,7 +202,7 @@ if uploaded_file is not None:
                             block_date = datetime.date(year, month, day_num).strftime('%Y-%m-%d')
                             current_block = {
                                 "date": block_date,
-                                "col_texts": {c_idx: [] for c_idx in ward_column_map}
+                                "ward_texts": {w_name: [] for w_name in unique_wards}
                             }
                             round_blocks.append(current_block)
                         except ValueError:
@@ -210,16 +211,15 @@ if uploaded_file is not None:
                     if current_block is None:
                         continue
                         
-                    for c_idx in ward_column_map:
+                    for c_idx, ward_name in ward_column_map.items():
                         if c_idx < df_raw_round.shape[1]:
                             cell_txt = str(df_raw_round.iloc[r_idx, c_idx]).strip()
                             if cell_txt and cell_txt.lower() != 'nan':
-                                current_block["col_texts"][c_idx].append(cell_txt)
+                                current_block["ward_texts"][ward_name].append(cell_txt)
                                 
                 for block in round_blocks:
                     block_date = block["date"]
-                    for c_idx, ward_name in ward_column_map.items():
-                        raw_items = block["col_texts"].get(c_idx, [])
+                    for ward_name, raw_items in block["ward_texts"].items():
                         if not raw_items:
                             continue
                         combined_txt = " / ".join(raw_items)
