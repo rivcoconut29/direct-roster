@@ -29,12 +29,23 @@ def extract_day_num(val):
             
     return None
 
+def get_sheet_name(xl, target_name):
+    """不分大小寫比對工作表名稱，找不到則回傳 None"""
+    target = target_name.strip().lower()
+    for name in xl.sheet_names:
+        if name.strip().lower() == target:
+            return name
+    return None
+
 if uploaded_file is not None:
     try:
         xl = pd.ExcelFile(uploaded_file)
         
-        # 1. 讀取主分頁 "Duty List"
-        df_raw_duty = xl.parse("Duty List", header=None)
+        # 1. 讀取主分頁 "Duty List" (不分大小寫)
+        duty_sheet = get_sheet_name(xl, "Duty List")
+        if not duty_sheet:
+            raise ValueError("Missing required 'Duty List' sheet.")
+        df_raw_duty = xl.parse(duty_sheet, header=None)
         df_raw_duty = df_raw_duty.fillna("nan").astype(str)
         
         # 動態提取年份與月份
@@ -53,7 +64,7 @@ if uploaded_file is not None:
                 month = month_num
                 break
         
-        # 2. 讀取 "Ward round" 分頁
+        # 2. 讀取 "Ward round" 分頁 (不分大小寫)
         ward_column_map = {
             2: "Round: A11/E11",
             3: "Round: EPAC",
@@ -63,7 +74,10 @@ if uploaded_file is not None:
             8: "Round: A2",
             9: "Round: A2"
         }
-        df_raw_round = xl.parse("Ward round", header=None)
+        round_sheet = get_sheet_name(xl, "Ward round")
+        if not round_sheet:
+            raise ValueError("Missing required 'Ward round' sheet.")
+        df_raw_round = xl.parse(round_sheet, header=None)
         df_raw_round = df_raw_round.fillna("nan").astype(str)
         
         # 從主表第 2 行提取所有員工簡寫名稱
@@ -194,9 +208,10 @@ if uploaded_file is not None:
                                 slot_info.update({'start_time': '14:00', 'end_time': '17:00'})
                                 events.append(slot_info)
 
-            # --- 階段 C: 提取 On-Call 表 (Call List) ---
-            if include_oncall and "Call List" in xl.sheet_names:
-                df_raw_call = xl.parse("Call List", header=None)
+            # --- 階段 C: 提取 On-Call 表 (Call List, 不分大小寫) ---
+            call_sheet = get_sheet_name(xl, "Call List")
+            if include_oncall and call_sheet:
+                df_raw_call = xl.parse(call_sheet, header=None)
                 df_raw_call = df_raw_call.fillna("nan").astype(str)
                 
                 curr_month = month
