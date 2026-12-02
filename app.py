@@ -53,8 +53,10 @@ def get_sheet_name(xl, target_name):
             return name
     return None
 
-def get_day_duty_team_note(df_duty, row_idx, staff_col_idx, selected_staff, personnel_cols, duty_upper):
-    """根據 duty_upper 規則找出同一時段的其他相關人員"""
+def get_day_duty_team_note(df_duty, row_idx, staff_col_idx, selected_staff, personnel_cols, duty_upper, enabled_rules):
+    """根據 duty_upper 與個別開關找出同一時段的其他相關人員"""
+    if not enabled_rules.get(duty_upper, False):
+        return ""
     allowed_duties = SEE_TEAM_RULES.get(duty_upper)
     if not allowed_duties:
         return ""
@@ -76,9 +78,9 @@ def get_day_duty_team_note(df_duty, row_idx, staff_col_idx, selected_staff, pers
         return f"Team ({target_label}): {', '.join(matches)}"
     return f"Team ({target_label}): No other personnel."
 
-def get_ward_round_team_note(cell_txt, selected_staff, all_personnel):
+def get_ward_round_team_note(combined_cell_txt, selected_staff, all_personnel):
     """找出同一天同一巡房欄位的其他人員"""
-    cell_lower = cell_txt.lower()
+    cell_lower = combined_cell_txt.lower()
     others = [
         p for p in all_personnel
         if p.lower() != selected_staff.lower() and p.lower() in cell_lower
@@ -165,17 +167,30 @@ if uploaded_file is not None:
         enable_see_my_team = st.checkbox("See my team", value=False)
         see_team_day_duties = False
         see_team_ward_round = False
+        enabled_day_duty_rules = {k: False for k in SEE_TEAM_RULES}
+        
         if enable_see_my_team:
             see_team_day_duties = st.checkbox("See my team: Day duties (AM / PM)", value=True)
+            if see_team_day_duties:
+                st.caption("Toggle individual day duty rules:")
+                rule_cols = st.columns(4)
+                for i, rule_key in enumerate(SEE_TEAM_RULES.keys()):
+                    toggle_key = f"see_team_rule_{rule_key}"
+                    if toggle_key not in st.session_state:
+                        st.session_state[toggle_key] = True
+                    with rule_cols[i % 4]:
+                        enabled_day_duty_rules[rule_key] = st.checkbox(rule_key, key=toggle_key)
             see_team_ward_round = st.checkbox("See my team: Ward round", value=True)
         
         if selected_staff:
             events = []
             round_records = {} 
             
-            # --- 階段 A: 提取巡房表 (Ward Round) ---
+            # --- 階段 A: 提取巡房表 (Ward Round，按日期區塊彙整多列人員) ---
             if include_regular_duties:
-                current_round_date = None
+                round_blocks = []
+                current_block = None
+                
                 # 固定忽略最後 7 列備忘錄
                 for r_idx in range(4, len(df_raw_round) - 7):
                     col_a = str(df_raw_round.iloc[r_idx, 0]).strip()
@@ -183,30 +198,44 @@ if uploaded_file is not None:
                     if col_a != "nan" and col_a != "":
                         try:
                             day_num = int(float(col_a))
-                            current_round_date = datetime.date(year, month, day_num).strftime('%Y-%m-%d')
+                            block_date = datetime.date(year, month, day_num).strftime('%Y-%m-%d')
+                            current_block = {
+                                "date": block_date,
+                                "col_texts": {c_idx: [] for c_idx in ward_column_map}
+                            }
+                            round_blocks.append(current_block)
                         except ValueError:
                             pass
                     
-                    if not current_round_date:
+                    if current_block is None:
                         continue
                         
-                    for c_idx, ward_name in ward_column_map.items():
+                    for c_idx in ward_column_map:
                         if c_idx < df_raw_round.shape[1]:
                             cell_txt = str(df_raw_round.iloc[r_idx, c_idx]).strip()
-                            if cell_txt and cell_txt != 'nan':
-                                if selected_staff.lower() in cell_txt.lower():
-                                    desc_parts = [f"Roster notation: {cell_txt}"]
-                                    if enable_see_my_team and see_team_ward_round:
-                                        desc_parts.append(get_ward_round_team_note(cell_txt, selected_staff, personnel_options))
-                                    events.append({
-                                        'all_day': False,
-                                        'date': current_round_date,
-                                        'start_time': '08:30',
-                                        'end_time': '10:30',
-                                        'summary': ward_name,
-                                        'description': " | ".join(desc_parts)
-                                    })
-                                    round_records[current_round_date] = True
+                            if cell_txt and cell_txt.lower() != 'nan':
+                                current_block["col_texts"][c_idx].append(cell_txt)
+                                
+                for block in round_blocks:
+                    block_date = block["date"]
+                    for c_idx, ward_name in ward_column_map.items():
+                        raw_items = block["col_texts"].get(c_idx, [])
+                        if not raw_items:
+                            continue
+                        combined_txt = " / ".join(raw_items)
+                        if selected_staff.lower() in combined_txt.lower():
+                            desc_parts = [f"Roster notation: {combined_txt}"]
+                            if enable_see_my_team and see_team_ward_round:
+                                desc_parts.append(get_ward_round_team_note(combined_txt, selected_staff, personnel_options))
+                            events.append({
+                                'all_day': False,
+                                'date': block_date,
+                                'start_time': '08:30',
+                                'end_time': '10:30',
+                                'summary': ward_name,
+                                'description': " | ".join(desc_parts)
+                            })
+                            round_records[block_date] = True
 
             # --- 階段 B: 提取主班表 (Duty List) ---
             if include_regular_duties:
@@ -266,7 +295,8 @@ if uploaded_file is not None:
                                     staff_col_idx,
                                     selected_staff,
                                     personnel_cols,
-                                    duty_val.upper()
+                                    duty_val.upper(),
+                                    enabled_day_duty_rules
                                 )
                                 
                             slot_info = {
