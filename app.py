@@ -9,6 +9,22 @@ st.write("Upload your original department Excel roster file to extract your cust
 
 uploaded_file = st.file_uploader("Upload Roster Excel File (.xlsx)", type=["xlsx"])
 
+SEE_TEAM_RULES = {
+    "ODO": {"SDO", "ODO"},
+    "SDO": {"ODO"},
+    "OT": {"OT"},
+    "GYN": {"GYN"},
+    "ONC": {"ONC"},
+    "URO": {"URO"},
+    "AN": {"AN"},
+    "LAN": {"LAN", "LGYN"},
+    "GA9": {"GA9"},
+    "DS5": {"DS5"},
+    "CS": {"CS"},
+    "HYST": {"HYST"},
+    "COLP": {"COLP"},
+}
+
 def extract_day_num(val):
     """安全提取 Call List 中的日期數字，相容 1900-01-XX 及 (SH) XX 格式"""
     val = str(val).strip()
@@ -36,6 +52,40 @@ def get_sheet_name(xl, target_name):
         if name.strip().lower() == target:
             return name
     return None
+
+def get_day_duty_team_note(df_duty, row_idx, staff_col_idx, selected_staff, personnel_cols, duty_upper):
+    """根據 duty_upper 規則找出同一時段的其他相關人員"""
+    allowed_duties = SEE_TEAM_RULES.get(duty_upper)
+    if not allowed_duties:
+        return ""
+    
+    matches = []
+    for col_idx, person_name in personnel_cols:
+        if col_idx == staff_col_idx:
+            continue
+        other_val = str(df_duty.iloc[row_idx, col_idx]).strip()
+        other_upper = other_val.upper()
+        if other_val and other_val.lower() not in ['nan', '', 'x', '-'] and other_upper in allowed_duties:
+            if duty_upper == "ODO":
+                matches.append(f"{person_name} ({other_upper})")
+            else:
+                matches.append(person_name)
+                
+    target_label = " / ".join(sorted(allowed_duties))
+    if matches:
+        return f"Team ({target_label}): {', '.join(matches)}"
+    return f"Team ({target_label}): No other personnel."
+
+def get_ward_round_team_note(cell_txt, selected_staff, all_personnel):
+    """找出同一天同一巡房欄位的其他人員"""
+    cell_lower = cell_txt.lower()
+    others = [
+        p for p in all_personnel
+        if p.lower() != selected_staff.lower() and p.lower() in cell_lower
+    ]
+    if others:
+        return f"Same ward round: {', '.join(others)}"
+    return "Same ward round: No other personnel."
 
 if uploaded_file is not None:
     try:
@@ -80,10 +130,15 @@ if uploaded_file is not None:
         df_raw_round = xl.parse(round_sheet, header=None)
         df_raw_round = df_raw_round.fillna("nan").astype(str)
         
-        # 從主表第 2 行提取所有員工簡寫名稱
-        raw_names = df_raw_duty.iloc[1, 2:].tolist()
+        # 從主表第 2 行提取所有員工簡寫名稱與欄位索引
         ignored_tokens = ['nan', 'free', 'an', 'gyn', '']
-        personnel_list = [str(name).strip() for name in raw_names if str(name).strip() and str(name).strip().lower() not in ignored_tokens]
+        personnel_cols = []
+        personnel_list = []
+        for col_idx in range(2, df_raw_duty.shape[1]):
+            name_clean = str(df_raw_duty.iloc[1, col_idx]).strip()
+            if name_clean and name_clean.lower() not in ignored_tokens:
+                personnel_cols.append((col_idx, name_clean))
+                personnel_list.append(name_clean)
         personnel_options = sorted(list(set(personnel_list)))
         
         # --- Session State 記憶功能 ---
@@ -101,11 +156,18 @@ if uploaded_file is not None:
         )
         st.session_state["selected_staff_name"] = selected_staff
         
-        # --- UI 控制元件 (已調整順序與新增主開關) ---
+        # --- UI 控制元件 ---
         include_regular_duties = st.checkbox("Include AM / PM / Round duties", value=True)
         include_leaves = st.checkbox("Include Leaves (e.g. AL, CO, OFF) as events", value=True)
         include_oncall = st.checkbox("Include On-Call Duties (All-Day)", value=False)
         show_preop = st.checkbox("Show pre-op (general)", value=False)
+        
+        enable_see_my_team = st.checkbox("See my team", value=False)
+        see_team_day_duties = False
+        see_team_ward_round = False
+        if enable_see_my_team:
+            see_team_day_duties = st.checkbox("See my team: Day duties (AM / PM)", value=True)
+            see_team_ward_round = st.checkbox("See my team: Ward round", value=True)
         
         if selected_staff:
             events = []
@@ -133,13 +195,16 @@ if uploaded_file is not None:
                             cell_txt = str(df_raw_round.iloc[r_idx, c_idx]).strip()
                             if cell_txt and cell_txt != 'nan':
                                 if selected_staff.lower() in cell_txt.lower():
+                                    desc_parts = [f"Roster notation: {cell_txt}"]
+                                    if enable_see_my_team and see_team_ward_round:
+                                        desc_parts.append(get_ward_round_team_note(cell_txt, selected_staff, personnel_options))
                                     events.append({
                                         'all_day': False,
                                         'date': current_round_date,
                                         'start_time': '08:30',
                                         'end_time': '10:30',
                                         'summary': ward_name,
-                                        'description': f"Roster notation: {cell_txt}"
+                                        'description': " | ".join(desc_parts)
                                     })
                                     round_records[current_round_date] = True
 
@@ -192,12 +257,23 @@ if uploaded_file is not None:
                             is_leave = duty_val.lower() in leave_tokens
                             if is_leave and not include_leaves:
                                 continue
+                            
+                            desc_str = ""
+                            if enable_see_my_team and see_team_day_duties and time_slot in ["AM", "PM"] and not is_leave:
+                                desc_str = get_day_duty_team_note(
+                                    df_raw_duty,
+                                    r_idx,
+                                    staff_col_idx,
+                                    selected_staff,
+                                    personnel_cols,
+                                    duty_val.upper()
+                                )
                                 
                             slot_info = {
                                 'all_day': False,
                                 'date': current_duty_date,
                                 'summary': f"{time_slot}: {duty_val}",
-                                'description': ""
+                                'description': desc_str
                             }
                             
                             if time_slot == "AM":
